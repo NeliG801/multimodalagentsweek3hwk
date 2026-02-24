@@ -1,110 +1,60 @@
-# Week 3: Multi-Agent Orchestration
+# Brief Explanation: Critic Agent Implementation
 
-## Supervisor Pattern, Subgraphs & Shared State
+## What Was Added
 
-Welcome to Week 3! This week you'll learn how to build multi-agent systems using LangGraph.
+A **Critic Agent** was added to the Company Research Assistant in `week3_notebook.ipynb`. The critic reviews the writer’s draft, scores it from 1–10, and either sends it back to the writer for revision (if score &lt; 7) or finishes the workflow (if score ≥ 7).
 
-## 📚 What You'll Learn
+## Flow Change
 
-1. **Why Multi-Agent?** — When and why to split work across agents
-2. **Supervisor Pattern** — The coordinator that routes between specialist agents
-3. **Shared vs Scoped State** — What each agent sees vs what stays private
-4. **Subgraphs** — Agents as nodes in a parent graph
-5. **Live Build** — Company Research Assistant with 3 agents
+**Before:** Supervisor → Writer → Supervisor → **FINISH** (when a draft existed).
 
-## 🎯 Learning Objectives
+**After:** Supervisor → Writer → Supervisor → **Critic** → Writer (if score &lt; 7) or **FINISH** (if score ≥ 7).
 
-By the end of this week, you will:
+So the “draft done” path now goes through the critic instead of going straight to FINISH.
 
-- ✅ Understand when to use multi-agent systems
-- ✅ Implement the Supervisor Pattern in LangGraph
-- ✅ Design shared and scoped state schemas
-- ✅ Build subgraphs and compose them into parent graphs
-- ✅ Create a working Company Research Assistant
-- ✅ Debug common multi-agent issues
+## Implementation Summary
 
-## 📁 Files
+1. **State**  
+   - `SupervisorState` was extended with `score: int` (1–10), set by the critic. Initial state uses `score: 0`.
 
-- `week3_notebook.ipynb` - Main interactive notebook with all concepts and code
-- `requirements.txt` - Python dependencies
+2. **Critic node**  
+   - Reads `draft` and `task` from shared state.  
+   - If there’s no real draft, returns `score=0`, `next="writer"` so the graph doesn’t stall.  
+   - Uses the existing LLM with a short prompt: “Score this draft 1–10 for clarity, structure, and usefulness. Reply with a single integer 1–10.”  
+   - Parses the reply with a regex, clamps to 1–10, then sets  
+     - `next = "writer"` if `score < 7`, else `next = "FINISH"`.  
+   - Returns `score`, `next`, and a message.  
+   - When `llm` is None (mock mode), returns `score=8`, `next="FINISH"`.
 
-## 🔧 Setup
+3. **Supervisor**  
+   - When a draft exists and is substantial, the supervisor now routes to **critic** instead of **FINISH**.  
+   - All other routing (researcher, writer) is unchanged.
 
-1. **Install dependencies:**
-   ```bash
-   pip install -r requirements.txt
-   ```
+4. **Routing**  
+   - `route_next` was extended to handle `"critic"` and map it to the critic node.  
+   - A new `route_after_critic(state)` reads `state["next"]` (set by the critic) and returns `"writer"` or `"FINISH"` so the graph can branch from the critic.
 
-2. **Set up environment variables:**
-   Create a `.env` file in the week-3 directory with:
-   ```
-   OPENAI_API_KEY=your_openai_api_key_here
-   TAVILY_API_KEY=your_tavily_api_key_here
-   ```
+5. **Graph wiring**  
+   - Critic was added as a node.  
+   - Supervisor’s conditional edges include `"critic" → critic`.  
+   - Critic has conditional edges: `route_after_critic` → `writer` or `END` (FINISH).  
+   - Researcher and writer still return to the supervisor; the critic does not.
 
-3. **Get API keys:**
-   - OpenAI: https://platform.openai.com/api-keys
-   - Tavily: https://tavily.com (free tier available)
+6. **Streaming / UX**  
+   - Initial state in `stream_agent_output` includes `"score": 0`.  
+   - When the executed node is `critic`, the streaming output prints the critic score and the decision (revision vs approved).  
+   - Fallback “Graph structure” text was updated to show the critic and its outgoing edges.
 
-## 🏗️ What We're Building
+## Design Choices
 
-**Company Research Assistant** - A multi-agent system with:
+- **Deterministic routing:** The 7 threshold is fixed in code so behavior is predictable and the graph always terminates (subject to `max_iterations`).  
+- **Single responsibility:** The critic only scores and sets `next`; it does not edit the draft.  
+- **No infinite loops by design:** If the critic never gives ≥ 7, the run still stops when `max_iterations` is hit. An optional improvement would be a `revision_count` cap to force FINISH after N revisions.  
+- **Reuse:** The same `llm`, `AIMessage`, and `SupervisorState` are used; no new dependencies.
 
-- **Supervisor Agent** - Routes between specialist agents
-- **Research Agent** (Subgraph) - Searches the web and summarizes findings
-- **Writer Agent** - Creates structured company briefs
+## How to Run
 
-## 📖 How to Use This Notebook
-
-1. **Run cells in order** - Each cell builds on the previous one
-2. **Read the markdown cells** - They contain important explanations
-3. **Experiment** - Try modifying the code to see what happens
-4. **Complete the homework** - Extend the system with a third agent
-
-## 🐛 Troubleshooting
-
-### Common Issues
-
-**Infinite loops:**
-- Cause: Vague supervisor prompt, never reaches FINISH
-- Fix: Use boolean state checks, not LLM inference
-
-**State schema mismatch:**
-- Cause: Parent calls it `task`, subgraph expects `query`
-- Fix: Print state keys at every node during development
-
-**Shared state noise:**
-- Cause: All agents appending raw tool results to messages
-- Fix: Only write clean outputs to shared state, keep internals scoped
-
-**Subgraph output not reaching parent:**
-- Cause: Field names don't match between schemas
-- Fix: Field names and types must be identical in both state schemas
-
-**Always debug with `app.stream()` not `app.invoke()`**
-
-## 📝 Homework
-
-Extend the Company Research Assistant with a third agent:
-
-- **Option A — Critic Agent:** Reviews the draft, scores it 1-10. If below 7, routes back to writer for revision.
-- **Option B — Outreach Agent:** Takes the completed brief, drafts a personalized cold email using research signals.
-- **Option C — Comparison Agent:** Accept two company names. Run two research subgraphs in parallel. Compare side-by-side.
-
-## 🔗 Resources
-
-- [LangGraph Official Documentation](https://docs.langchain.com/oss/python/langgraph/overview)
-- [LangGraph Subgraphs](https://langchain-ai.github.io/langgraph/how-tos/subgraphs/)
-- [LangGraph State Management](https://langchain-ai.github.io/langgraph/concepts/low_level/#state)
-- [LangSmith](https://smith.langchain.com) — Debug & trace your graphs
-
-## ✅ Next Steps
-
-After completing this notebook:
-- **Complete the Homework** — Extend the system with a third agent
-- **Week 4**: Production & Capstone — Deploy your multi-agent system
-
----
-
-**Happy Learning! 🎉**
+1. Run the notebook from the top (or at least from imports through the “Parent graph compiled!” cell).  
+2. Call `stream_agent_output('CompanyName')` to run the full flow including the critic.  
+3. In the stream you’ll see a “Critic” step with score and decision; if score &lt; 7, the writer runs again, then the supervisor and critic run again until score ≥ 7 or you hit the iteration limit.
 
